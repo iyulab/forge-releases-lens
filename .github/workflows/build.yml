@@ -154,19 +154,14 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Cache npm
-        uses: actions/cache@v5
-        with:
-          path: ~/.npm
-          key: ${{ runner.os }}-npm-${{ hashFiles('package-lock.json') }}
-          restore-keys: ${{ runner.os }}-npm-
-
-      - name: Cache NuGet
-        uses: actions/cache@v5
-        with:
-          path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
-          restore-keys: ${{ runner.os }}-nuget-
+      # No npm or NuGet cache. Both were measured to never help (2026-10-22):
+      # the npm one pointed at ~/.npm, which does not exist on a Windows runner
+      # (npm keeps its cache under AppData), so it never saved anything; the
+      # NuGet one was saved after every build (2–2.4 GB, about seven minutes of
+      # upload for lens) and never restored, because releases of one app are at
+      # least seven days apart (a release cadence gate) and GitHub evicts a cache
+      # nobody reads for seven days. Both were restoring from nuget.org and the
+      # npm registry anyway.
 
       - name: Install monorepo dependencies
         run: npm install
