@@ -1,0 +1,86 @@
+# iyulab/forge-releases-lens/.github/workflows/promote.yml
+#
+# Publishes a draft that build.yml left, after its installer was checked. The checker names the installer by
+# its sha256, so what is published is what was checked. Every app's draft is published from here.
+
+name: Promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        required: true
+        type: choice
+        options: [lens, spc, fmea, 8d, sop, doe, plan]
+      version:
+        description: Release version of the draft (e.g. 0.8.0)
+        required: true
+        type: string
+      sha256:
+        description: sha256 of the installer that was checked
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promote-${{ inputs.app }}
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+      APP: ${{ inputs.app }}
+      VERSION: ${{ inputs.version }}
+      REPO: iyulab/forge-releases-${{ inputs.app }}
+    steps:
+      - name: The draft is complete and is the one that was checked
+        env:
+          CHECKED: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          TAG="${APP}-v${VERSION}"
+          INSTALLER="forge-${APP}-${VERSION}-setup.exe"
+          gh release view "${TAG}" --repo "${REPO}" --json isDraft,assets > release.json
+          [[ "$(jq -r .isDraft release.json)" == "true" ]] || { echo "::error::${TAG} is not a draft"; exit 1; }
+          for name in "${INSTALLER}" "${INSTALLER}.signed" "${INSTALLER}.sig" latest.json latest.yml "latest-${APP}.yml" "${APP}.yml"; do
+            jq -e --arg n "${name}" '.assets[] | select(.name == $n)' release.json >/dev/null || { echo "::error::${name} is missing"; exit 1; }
+          done
+          gh release download "${TAG}" --repo "${REPO}" --pattern "${INSTALLER}" --dir .
+          [[ "$(sha256sum "${INSTALLER}" | cut -d' ' -f1)" == "${CHECKED,,}" ]] || { echo "::error::the draft's installer is not the one that was checked"; exit 1; }
+
+      - name: Publish
+        run: gh release edit "${APP}-v${VERSION}" --repo "${REPO}" --draft=false --latest=true
+
+      - name: Prune old releases in this channel (keep latest 3)
+        run: |
+          set -euo pipefail
+          # List published (non-draft) releases matching the app prefix, keep
+          # the 3 most recently published, delete the rest (with their tags).
+          # publishedAt is used instead of createdAt to reflect actual release
+          # graduation time — draft creation time could misorder a just-signed
+          # release below an older, earlier-drafted one.
+          gh release list \
+            --repo "${REPO}" \
+            --limit 100 \
+            --json tagName,isDraft,publishedAt \
+            | jq -r --arg prefix "${APP}-v" '
+                [ .[] | select(.isDraft == false)
+                       | select(.tagName | startswith($prefix)) ]
+                | sort_by(.publishedAt) | reverse | .[3:] | .[].tagName
+              ' \
+            | while IFS= read -r old_tag; do
+                # Strip trailing CR so Windows runner bash (Git Bash)
+                # doesn't append \r to the tag name and break gh's URL.
+                old_tag="${old_tag%$'\r'}"
+                [[ -z "${old_tag}" ]] && continue
+                echo "Deleting old release: ${old_tag}"
+                gh release delete "${old_tag}" \
+                  --repo "${REPO}" \
+                  --yes 2>/dev/null || true
+                gh api "repos/${REPO}/git/refs/tags/${old_tag}" -X DELETE 2>/dev/null || true
+              done
